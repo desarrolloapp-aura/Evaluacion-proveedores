@@ -147,7 +147,9 @@
         else setSessionBarVisible(true);
 
         try {
-            const anio = new Date().getFullYear();
+            const anio = (typeof configEvaluacion !== 'undefined' && configEvaluacion?.anioEncuesta)
+                ? Number(configEvaluacion.anioEncuesta)
+                : new Date().getFullYear();
             const data = await cargarPendientesEvaluador(anio);
             renderCards(data);
             return {

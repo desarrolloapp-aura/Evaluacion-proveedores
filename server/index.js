@@ -62,11 +62,75 @@ async function requireAdmin(req, res, next) {
   }
 }
 
+async function resolveAnio(raw, fallback) {
+  const n = Number(raw);
+  if (Number.isFinite(n) && n >= 2000 && n <= 2100) return Math.trunc(n);
+  if (Number.isFinite(fallback) && fallback >= 2000 && fallback <= 2100) return Math.trunc(fallback);
+  return new Date().getFullYear();
+}
+
+async function anioEncuestaActual() {
+  const { rows } = await pool.query(
+    'SELECT anio_encuesta FROM config_evaluacion ORDER BY created_at DESC LIMIT 1'
+  );
+  return resolveAnio(rows[0]?.anio_encuesta, new Date().getFullYear());
+}
+
 async function ensureSchema() {
   await pool.query('ALTER TABLE evaluadores ADD COLUMN IF NOT EXISTS email TEXT');
   await pool.query(
     'ALTER TABLE config_evaluacion ADD COLUMN IF NOT EXISTS minutos_sesion INTEGER DEFAULT 10'
   );
+  await pool.query('ALTER TABLE asignaciones ADD COLUMN IF NOT EXISTS "año" INTEGER');
+  await pool.query(`
+    UPDATE asignaciones
+    SET "año" = COALESCE(
+      (SELECT anio_encuesta FROM config_evaluacion ORDER BY created_at DESC LIMIT 1),
+      EXTRACT(YEAR FROM CURRENT_DATE)::int
+    )
+    WHERE "año" IS NULL
+  `);
+  await pool.query(`
+    ALTER TABLE asignaciones
+    ALTER COLUMN "año" SET DEFAULT EXTRACT(YEAR FROM CURRENT_DATE)::int
+  `);
+  await pool.query(`
+    DO $$
+    BEGIN
+      ALTER TABLE asignaciones ALTER COLUMN "año" SET NOT NULL;
+    EXCEPTION WHEN others THEN
+      NULL;
+    END $$;
+  `);
+  await pool.query(`
+    DO $$
+    DECLARE r record;
+    BEGIN
+      FOR r IN
+        SELECT c.conname
+        FROM pg_constraint c
+        JOIN pg_class t ON c.conrelid = t.oid
+        WHERE t.relname = 'asignaciones'
+          AND c.contype = 'u'
+          AND pg_get_constraintdef(c.oid) LIKE '%evaluador_id%'
+          AND pg_get_constraintdef(c.oid) LIKE '%proveedor_id%'
+          AND pg_get_constraintdef(c.oid) LIKE '%tipo%'
+          AND pg_get_constraintdef(c.oid) NOT LIKE '%año%'
+      LOOP
+        EXECUTE format('ALTER TABLE asignaciones DROP CONSTRAINT %I', r.conname);
+      END LOOP;
+    END $$;
+  `);
+  await pool.query(`
+    DO $$
+    BEGIN
+      ALTER TABLE asignaciones
+        ADD CONSTRAINT asignaciones_eval_prov_tipo_anio_key
+        UNIQUE (evaluador_id, proveedor_id, tipo, "año");
+    EXCEPTION WHEN duplicate_object THEN
+      NULL;
+    END $$;
+  `);
 }
 
 async function ensureAdminPassword() {
@@ -233,7 +297,7 @@ app.post('/api/auth/google', async (req, res) => {
 });
 
 app.get('/api/evaluador/pendientes', requireEvaluador, async (req, res) => {
-  const anio = Number(req.query.anio) || new Date().getFullYear();
+  const anio = await resolveAnio(req.query.anio, await anioEncuestaActual());
   const { rows } = await pool.query(
     `SELECT p.nombre AS proveedor, a.tipo,
             EXISTS (
@@ -246,7 +310,7 @@ app.get('/api/evaluador/pendientes', requireEvaluador, async (req, res) => {
      FROM asignaciones a
      JOIN evaluadores e ON e.id = a.evaluador_id
      JOIN proveedores p ON p.id = a.proveedor_id AND p.activo = true
-     WHERE e.id = $1
+     WHERE e.id = $1 AND a."año" = $2
      ORDER BY a.tipo, p.nombre`,
     [req.evaluador.id, anio]
   );
@@ -376,54 +440,101 @@ app.delete('/api/proveedores', requireAdmin, async (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/asignaciones', requireAdmin, async (_req, res) => {
+app.get('/api/asignaciones/anios', requireAdmin, async (_req, res) => {
   const { rows } = await pool.query(
-    `SELECT e.nombre AS evaluador_nombre, p.nombre AS proveedor_nombre, a.tipo
+    `SELECT DISTINCT "año" AS anio FROM asignaciones WHERE "año" IS NOT NULL
+     UNION
+     SELECT DISTINCT "año" AS anio FROM evaluaciones WHERE "año" IS NOT NULL
+     ORDER BY anio DESC`
+  );
+  const anioConfig = await anioEncuestaActual();
+  const anios = [...new Set([anioConfig, ...rows.map((r) => Number(r.anio)).filter(Boolean)])]
+    .sort((a, b) => b - a);
+  res.json({ anios, anioActual: anioConfig });
+});
+
+app.get('/api/asignaciones', requireAdmin, async (req, res) => {
+  const anio = await resolveAnio(req.query.anio, await anioEncuestaActual());
+  const { rows } = await pool.query(
+    `SELECT e.nombre AS evaluador_nombre, p.nombre AS proveedor_nombre, a.tipo, a."año" AS anio
      FROM asignaciones a
      JOIN evaluadores e ON e.id = a.evaluador_id AND e.activo = true
      JOIN proveedores p ON p.id = a.proveedor_id AND p.activo = true
-     ORDER BY e.nombre, a.tipo, p.nombre`
+     WHERE a."año" = $1
+     ORDER BY e.nombre, a.tipo, p.nombre`,
+    [anio]
   );
-  res.json(rows);
+  res.json({ anio, asignaciones: rows });
 });
 
 app.get('/api/asignaciones/publico', async (req, res) => {
   const nombre = String(req.query.evaluador || '').trim();
+  const anio = await resolveAnio(req.query.anio, await anioEncuestaActual());
   const { rows } = await pool.query(
-    `SELECT p.nombre AS proveedor_nombre, a.tipo
+    `SELECT p.nombre AS proveedor_nombre, a.tipo, a."año" AS anio
      FROM asignaciones a
      JOIN evaluadores e ON e.id = a.evaluador_id AND e.activo = true
      JOIN proveedores p ON p.id = a.proveedor_id AND p.activo = true
-     WHERE e.nombre = $1
+     WHERE e.nombre = $1 AND a."año" = $2
      ORDER BY a.tipo, p.nombre`,
-    [nombre]
+    [nombre, anio]
   );
   res.json(rows);
 });
 
 app.put('/api/asignaciones', requireAdmin, async (req, res) => {
   const list = Array.isArray(req.body.asignaciones) ? req.body.asignaciones : [];
+  const anio = await resolveAnio(req.body.anio, await anioEncuestaActual());
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query('DELETE FROM asignaciones');
+    await client.query('DELETE FROM asignaciones WHERE "año" = $1', [anio]);
     for (const item of list) {
       const evaluador = String(item.evaluador_nombre || '').trim();
       const proveedor = String(item.proveedor_nombre || '').trim();
       const tipo = item.tipo;
       if (!evaluador || !proveedor || (tipo !== 'PRODUCTO' && tipo !== 'SERVICIO')) continue;
       await client.query(
-        `INSERT INTO asignaciones (evaluador_id, proveedor_id, tipo)
-         SELECT e.id, p.id, $3
+        `INSERT INTO asignaciones (evaluador_id, proveedor_id, tipo, "año")
+         SELECT e.id, p.id, $3, $4
          FROM evaluadores e
          JOIN proveedores p ON p.nombre = $2 AND p.tipo = $3 AND p.activo = true
          WHERE e.nombre = $1 AND e.activo = true
-         ON CONFLICT (evaluador_id, proveedor_id, tipo) DO NOTHING`,
-        [evaluador, proveedor, tipo]
+         ON CONFLICT (evaluador_id, proveedor_id, tipo, "año") DO NOTHING`,
+        [evaluador, proveedor, tipo, anio]
       );
     }
     await client.query('COMMIT');
-    res.json({ ok: true });
+    res.json({ ok: true, anio });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+});
+
+app.post('/api/asignaciones/copiar', requireAdmin, async (req, res) => {
+  const anioDestino = await resolveAnio(req.body.anioDestino, await anioEncuestaActual());
+  const anioOrigen = await resolveAnio(req.body.anioOrigen, anioDestino - 1);
+  if (anioOrigen === anioDestino) {
+    res.status(400).json({ error: 'El año origen y destino deben ser distintos' });
+    return;
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('DELETE FROM asignaciones WHERE "año" = $1', [anioDestino]);
+    const { rowCount } = await client.query(
+      `INSERT INTO asignaciones (evaluador_id, proveedor_id, tipo, "año")
+       SELECT evaluador_id, proveedor_id, tipo, $1
+       FROM asignaciones
+       WHERE "año" = $2
+       ON CONFLICT (evaluador_id, proveedor_id, tipo, "año") DO NOTHING`,
+      [anioDestino, anioOrigen]
+    );
+    await client.query('COMMIT');
+    res.json({ ok: true, anioOrigen, anioDestino, copiadas: rowCount || 0 });
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
@@ -467,17 +578,18 @@ app.post('/api/evaluaciones', async (req, res) => {
     return;
   }
 
+  const anioEval = await resolveAnio(b.anio, await anioEncuestaActual());
   const { rows } = await pool.query(
     `SELECT e.id AS evaluador_id, p.id AS proveedor_id
      FROM evaluadores e
-     JOIN asignaciones a ON a.evaluador_id = e.id AND a.tipo = $3
+     JOIN asignaciones a ON a.evaluador_id = e.id AND a.tipo = $3 AND a."año" = $4
      JOIN proveedores p ON p.id = a.proveedor_id AND p.nombre = $2 AND p.tipo = $3 AND p.activo = true
      WHERE e.nombre = $1 AND e.activo = true
      LIMIT 1`,
-    [evaluadorNombre, String(b.proveedor || '').trim(), b.tipo]
+    [evaluadorNombre, String(b.proveedor || '').trim(), b.tipo, anioEval]
   );
   if (!rows.length) {
-    res.status(400).json({ error: 'Ese proveedor no está asignado a este evaluador' });
+    res.status(400).json({ error: 'Ese proveedor no está asignado a este evaluador para el año indicado' });
     return;
   }
   await pool.query(
@@ -492,7 +604,7 @@ app.post('/api/evaluaciones', async (req, res) => {
       JSON.stringify(b.respuestas || []),
       b.resultadoFinal,
       b.fechaEvaluacion || new Date().toISOString(),
-      b.anio || new Date().getFullYear()
+      anioEval
     ]
   );
   res.json({ ok: true });

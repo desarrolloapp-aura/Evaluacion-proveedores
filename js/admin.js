@@ -68,6 +68,15 @@ const configuracionDefault = {
 // Cargar configuración guardada o usar valores por defecto
 // Cargar configuración guardada o usar valores por defecto
 let configuracion = configuracionDefault;
+let anioAsignacionActivo = new Date().getFullYear();
+
+function getAnioAsignacionActivo() {
+    const fromSelect = Number(document.getElementById('filtroAnioAsignaciones')?.value);
+    if (Number.isFinite(fromSelect) && fromSelect >= 2000) return fromSelect;
+    const fromCfg = Number(configuracion?.anioEncuesta);
+    if (Number.isFinite(fromCfg) && fromCfg >= 2000) return fromCfg;
+    return Number(anioAsignacionActivo) || new Date().getFullYear();
+}
 
 // Iniciar carga asíncrona
 (async () => {
@@ -99,10 +108,11 @@ let configuracion = configuracionDefault;
 
 async function cargarConfiguracion() {
     try {
-        // Cargar todo en paralelo para mayor velocidad
-        const [config, asignaciones, proveedores] = await Promise.all([
-            cargarConfiguracionEvaluacion(),
-            cargarAsignaciones(),
+        const config = await cargarConfiguracionEvaluacion();
+        const anio = Number(config?.anioEncuesta) || new Date().getFullYear();
+        anioAsignacionActivo = anio;
+        const [asignaciones, proveedores] = await Promise.all([
+            cargarAsignaciones(anio),
             cargarProveedores()
         ]);
 
@@ -161,11 +171,8 @@ async function guardarConfiguracion() {
         console.log('✅ Configuración de evaluación guardada');
 
         // Guardar asignaciones
-        if (configuracion.asignacionProveedores) {
-            console.log('💾 Guardando asignaciones...');
-            await guardarAsignaciones(configuracion.asignacionProveedores);
-            console.log('✅ Asignaciones guardadas');
-        }
+        // Las asignaciones se guardan solo desde "Guardar Asignaciones" (por año),
+        // para no pisar el universo de otro período.
 
         mostrarMensaje('✅ Configuración guardada exitosamente en la base de datos.');
         console.log('✅ Guardado completo exitoso');
@@ -237,8 +244,11 @@ async function inicializarDatosPorDefecto() {
             )
         );
 
-        // 3. Crear todas las asignaciones
-        await guardarAsignaciones(configuracionDefault.asignacionProveedores);
+        // 3. Crear todas las asignaciones del año de la encuesta
+        await guardarAsignaciones(
+            configuracionDefault.asignacionProveedores,
+            configuracionDefault.anioEncuesta || new Date().getFullYear()
+        );
         console.log('✅ Asignaciones creadas');
 
         // 4. Guardar la configuración
@@ -1214,10 +1224,13 @@ async function inicializarProveedores() {
                 }
                 console.log(`✅ Total proveedores creados: ${proveedoresCreados}/${proveedoresMap.size}`);
 
-                // Después de crear los proveedores, guardar las asignaciones por defecto
+                // Después de crear los proveedores, guardar las asignaciones por defecto del año activo
                 console.log('💾 Guardando asignaciones por defecto en Supabase...');
                 try {
-                    await guardarAsignaciones(configuracionDefault.asignacionProveedores);
+                    await guardarAsignaciones(
+                        configuracionDefault.asignacionProveedores,
+                        getAnioAsignacionActivo()
+                    );
                     console.log('✅ Asignaciones guardadas correctamente');
                     // Actualizar la configuración con las asignaciones por defecto
                     configuracion.asignacionProveedores = { ...configuracionDefault.asignacionProveedores };
@@ -1466,80 +1479,86 @@ async function editarEmailProveedor(proveedor, nuevoEmail) {
     }
 }
 
+async function poblarSelectAnioAsignaciones(preferred) {
+    const select = document.getElementById('filtroAnioAsignaciones');
+    if (!select) return getAnioAsignacionActivo();
+    let meta = { anios: [], anioActual: new Date().getFullYear() };
+    try {
+        meta = await cargarAniosAsignaciones();
+    } catch (error) {
+        console.error('Error al listar años de asignaciones:', error);
+    }
+    const current = new Date().getFullYear();
+    const preferredYear = Number(preferred) || Number(configuracion?.anioEncuesta) || meta.anioActual || current;
+    const anios = [...new Set([
+        ...(meta.anios || []),
+        meta.anioActual,
+        preferredYear,
+        current,
+        current + 1
+    ].filter((y) => Number.isFinite(Number(y))))]
+        .map(Number)
+        .sort((a, b) => b - a);
+    select.innerHTML = anios.map((y) => `<option value="${y}">${y}</option>`).join('');
+    select.value = String(anios.includes(preferredYear) ? preferredYear : anios[0]);
+    anioAsignacionActivo = Number(select.value);
+    if (!select.dataset.bound) {
+        select.dataset.bound = '1';
+        select.addEventListener('change', async () => {
+            anioAsignacionActivo = Number(select.value);
+            await cargarAsignacionesDeAnio(anioAsignacionActivo);
+        });
+    }
+    return anioAsignacionActivo;
+}
+
+async function cargarAsignacionesDeAnio(anio) {
+    const container = document.getElementById('asignacionesContainer');
+    if (container) container.innerHTML = '<p class="empty-message">Cargando asignaciones…</p>';
+    let asignacion = {};
+    try {
+        asignacion = await cargarAsignaciones(anio);
+    } catch (error) {
+        console.error('Error al cargar asignaciones del año:', error);
+        asignacion = {};
+    }
+    const nombresEvaluadores = (await cargarEvaluadores()).map(item => normalizarEvaluadorAdmin(item).nombre);
+    nombresEvaluadores.forEach((nombre) => {
+        if (!asignacion[nombre]) asignacion[nombre] = { PRODUCTO: [], SERVICIO: [] };
+    });
+    configuracion.asignacionProveedores = asignacion;
+    anioAsignacionActivo = Number(anio) || getAnioAsignacionActivo();
+    renderAsignaciones();
+}
+
 // Inicializar asignaciones
 async function inicializarAsignaciones() {
     const container = document.getElementById('asignacionesContainer');
     if (!container) return;
+    const anio = await poblarSelectAnioAsignaciones(configuracion?.anioEncuesta);
+    await cargarAsignacionesDeAnio(anio);
 
-    container.innerHTML = '';
-
-    // Cargar asignaciones desde Supabase
-    let asignacion = {};
-    try {
-        asignacion = await cargarAsignaciones();
-        console.log('✅ Asignaciones cargadas desde Supabase:', Object.keys(asignacion).length, 'evaluadores');
-        console.log('📋 Detalle de asignaciones:', asignacion);
-
-        // Verificar si las asignaciones están vacías (sin proveedores asignados)
-        let asignacionesVacias = true;
-        if (Object.keys(asignacion).length > 0) {
-            // Verificar si al menos un evaluador tiene proveedores asignados
-            for (const evaluador of Object.keys(asignacion)) {
-                const productos = asignacion[evaluador]?.PRODUCTO || [];
-                const servicios = asignacion[evaluador]?.SERVICIO || [];
-                if (productos.length > 0 || servicios.length > 0) {
-                    asignacionesVacias = false;
-                    break;
-                }
-            }
-        }
-
-        // Si las asignaciones están vacías o no existen, usar y guardar las por defecto
-        if (Object.keys(asignacion).length === 0 || asignacionesVacias) {
-            console.log('⚠️ Asignaciones vacías o no existen, guardando asignaciones por defecto...');
-            asignacion = configuracionDefault.asignacionProveedores;
-
-            // Guardar las asignaciones por defecto en Supabase
+    const btnCopiar = document.getElementById('copiarAsignacionesAnioBtn');
+    if (btnCopiar && !btnCopiar.dataset.bound) {
+        btnCopiar.dataset.bound = '1';
+        btnCopiar.onclick = async () => {
+            const destino = getAnioAsignacionActivo();
+            const origen = destino - 1;
+            if (!confirm(`¿Copiar asignaciones de ${origen} hacia ${destino}? Se reemplazarán las de ${destino}.`)) return;
+            btnCopiar.disabled = true;
             try {
-                await guardarAsignaciones(asignacion);
-                console.log('✅ Asignaciones por defecto guardadas en Supabase');
+                const result = await copiarAsignacionesAnio(origen, destino);
+                alert(`✅ Se copiaron ${result.copiadas || 0} asignaciones de ${origen} a ${destino}.`);
+                await poblarSelectAnioAsignaciones(destino);
+                await cargarAsignacionesDeAnio(destino);
             } catch (error) {
-                console.error('❌ Error al guardar asignaciones por defecto:', error);
+                console.error(error);
+                alert('❌ No se pudieron copiar las asignaciones: ' + (error.message || 'Error'));
+            } finally {
+                btnCopiar.disabled = false;
             }
-
-            configuracion.asignacionProveedores = asignacion;
-        } else {
-            // Actualizar configuracion con las asignaciones de Supabase
-            configuracion.asignacionProveedores = asignacion;
-        }
-    } catch (error) {
-        console.error('Error al cargar asignaciones:', error);
-        // Si falla, usar y guardar las de la configuración por defecto
-        asignacion = configuracionDefault.asignacionProveedores;
-        configuracion.asignacionProveedores = asignacion;
-
-        // Intentar guardar las asignaciones por defecto
-        try {
-            await guardarAsignaciones(asignacion);
-            console.log('✅ Asignaciones por defecto guardadas en Supabase (fallback)');
-        } catch (error) {
-            console.error('❌ Error al guardar asignaciones por defecto (fallback):', error);
-        }
+        };
     }
-
-    // Si no hay asignaciones, usar las por defecto
-    if (Object.keys(asignacion).length === 0) {
-        asignacion = configuracionDefault.asignacionProveedores;
-        configuracion.asignacionProveedores = asignacion;
-        console.log('⚠️ No hay asignaciones, usando configuración por defecto:', Object.keys(asignacion).length);
-    }
-
-    const nombresEvaluadores = (await cargarEvaluadores()).map(item => normalizarEvaluadorAdmin(item).nombre);
-    nombresEvaluadores.forEach(nombre => {
-        if (!asignacion[nombre]) asignacion[nombre] = { PRODUCTO: [], SERVICIO: [] };
-    });
-    configuracion.asignacionProveedores = asignacion;
-    renderAsignaciones();
 }
 
 function renderAsignaciones() {
@@ -3087,17 +3106,17 @@ async function guardarAsignacionesLocal() {
         if (!configuracion.asignacionProveedores) {
             configuracion.asignacionProveedores = {};
         }
-
-        // Las casillas ya actualizan configuracion.asignacionProveedores al marcarse.
-
-        // Guardar
-        const timeoutPromise = new Promise((_, reject) => 
+        const anio = getAnioAsignacionActivo();
+        const timeoutPromise = new Promise((_, reject) =>
             setTimeout(() => reject(new Error('Tiempo de espera agotado al conectar con el servidor (10s).')), 10000)
         );
-        await Promise.race([guardarConfiguracion(), timeoutPromise]);
+        await Promise.race([
+            guardarAsignaciones(configuracion.asignacionProveedores, anio),
+            timeoutPromise
+        ]);
 
         btn.disabled = false;
-        btn.textContent = '✅ Guardado';
+        btn.textContent = `✅ Guardado ${anio}`;
         btn.style.opacity = '1';
         btn.style.backgroundColor = '#10b981';
         setTimeout(() => {
@@ -3543,7 +3562,7 @@ async function abrirEvaluacionAdmin(proveedor, tipo) {
                 alert('✅ Evaluaciones guardadas correctamente.');
                 modal.style.display = 'none';
                 // Recargar asignaciones para actualizar estado
-                cargarAsignaciones();
+                cargarAsignacionesDeAnio(getAnioAsignacionActivo());
             } else {
                 alert(`⚠️ Se guardaron ${successCount} evaluaciones, pero hubo ${errorCount} errores.`);
                 saveBtn.disabled = false;

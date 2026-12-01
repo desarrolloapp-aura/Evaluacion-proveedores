@@ -188,28 +188,60 @@ async function eliminarProveedor(nombre) {
     }
 }
 
-async function cargarAsignaciones() {
+function anioAsignacionDefault(anio) {
+    const n = Number(anio);
+    if (Number.isFinite(n) && n >= 2000 && n <= 2100) return Math.trunc(n);
+    if (typeof configuracion !== 'undefined' && configuracion?.anioEncuesta) {
+        const fromCfg = Number(configuracion.anioEncuesta);
+        if (Number.isFinite(fromCfg)) return fromCfg;
+    }
+    return new Date().getFullYear();
+}
+
+function mapRowsAsignaciones(rows) {
+    const asignaciones = {};
+    (rows || []).forEach(row => {
+        if (!asignaciones[row.evaluador_nombre]) {
+            asignaciones[row.evaluador_nombre] = { PRODUCTO: [], SERVICIO: [] };
+        }
+        if (row.tipo === 'PRODUCTO' || row.tipo === 'SERVICIO') {
+            asignaciones[row.evaluador_nombre][row.tipo].push(row.proveedor_nombre);
+        }
+    });
+    return asignaciones;
+}
+
+async function cargarAniosAsignaciones() {
+    try {
+        if (!sessionStorage.getItem('adminPassword')) {
+            return { anios: [new Date().getFullYear()], anioActual: new Date().getFullYear() };
+        }
+        return await api('/api/asignaciones/anios');
+    } catch (error) {
+        console.error('Error al cargar años de asignaciones:', error);
+        const y = new Date().getFullYear();
+        return { anios: [y], anioActual: y };
+    }
+}
+
+async function cargarAsignaciones(anio) {
     try {
         if (!sessionStorage.getItem('adminPassword')) return {};
-        const data = await api('/api/asignaciones');
-        const asignaciones = {};
-        (data || []).forEach(row => {
-            if (!asignaciones[row.evaluador_nombre]) {
-                asignaciones[row.evaluador_nombre] = { PRODUCTO: [], SERVICIO: [] };
-            }
-            asignaciones[row.evaluador_nombre][row.tipo].push(row.proveedor_nombre);
-        });
-        return asignaciones;
+        const year = anioAsignacionDefault(anio);
+        const data = await api('/api/asignaciones?anio=' + encodeURIComponent(year));
+        const rows = Array.isArray(data) ? data : (data?.asignaciones || []);
+        return mapRowsAsignaciones(rows);
     } catch (error) {
         console.error('Error al cargar asignaciones:', error);
         return {};
     }
 }
 
-async function guardarAsignaciones(asignaciones) {
+async function guardarAsignaciones(asignaciones, anio) {
     try {
+        const year = anioAsignacionDefault(anio);
         const asignacionesList = [];
-        Object.keys(asignaciones).forEach(evaluadorNombre => {
+        Object.keys(asignaciones || {}).forEach(evaluadorNombre => {
             ['PRODUCTO', 'SERVICIO'].forEach(tipo => {
                 if (asignaciones[evaluadorNombre] && Array.isArray(asignaciones[evaluadorNombre][tipo])) {
                     asignaciones[evaluadorNombre][tipo].forEach(proveedorNombre => {
@@ -222,12 +254,22 @@ async function guardarAsignaciones(asignaciones) {
                 }
             });
         });
-        await api('/api/asignaciones', { method: 'PUT', body: { asignaciones: asignacionesList } });
+        await api('/api/asignaciones', {
+            method: 'PUT',
+            body: { anio: year, asignaciones: asignacionesList }
+        });
         return true;
     } catch (error) {
         console.error('Error al guardar asignaciones:', error);
         return false;
     }
+}
+
+async function copiarAsignacionesAnio(anioOrigen, anioDestino) {
+    return api('/api/asignaciones/copiar', {
+        method: 'POST',
+        body: { anioOrigen, anioDestino }
+    });
 }
 
 async function cargarEvaluaciones() {
@@ -302,9 +344,13 @@ async function guardarEvaluacionEnSupabase(evaluacion) {
     return true;
 }
 
-async function obtenerAsignacionesPublico(evaluadorNombre) {
+async function obtenerAsignacionesPublico(evaluadorNombre, anio) {
     try {
-        const data = await api('/api/asignaciones/publico?evaluador=' + encodeURIComponent(evaluadorNombre));
+        const year = anioAsignacionDefault(anio);
+        const data = await api(
+            '/api/asignaciones/publico?evaluador=' + encodeURIComponent(evaluadorNombre)
+            + '&anio=' + encodeURIComponent(year)
+        );
         const asignaciones = { PRODUCTO: [], SERVICIO: [] };
         (data || []).forEach(item => {
             if (item.tipo === 'PRODUCTO' || item.tipo === 'SERVICIO') {
@@ -401,4 +447,8 @@ if (typeof window !== 'undefined') {
     window.obtenerGoogleClientId = obtenerGoogleClientId;
     window.iniciarSesionGoogle = iniciarSesionGoogle;
     window.cargarPendientesEvaluador = cargarPendientesEvaluador;
+    window.cargarAsignaciones = cargarAsignaciones;
+    window.guardarAsignaciones = guardarAsignaciones;
+    window.cargarAniosAsignaciones = cargarAniosAsignaciones;
+    window.copiarAsignacionesAnio = copiarAsignacionesAnio;
 }

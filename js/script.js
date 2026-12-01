@@ -749,7 +749,8 @@ async function actualizarEstadoCategorias() {
     const labelServicio = document.getElementById('labelServicio');
 
     if (evaluador && typeof obtenerAsignacionesPublico === 'function') {
-        asignacionProveedores[evaluador] = await obtenerAsignacionesPublico(evaluador);
+        const anioAsig = Number(configEvaluacion?.anioEncuesta) || new Date().getFullYear();
+        asignacionProveedores[evaluador] = await obtenerAsignacionesPublico(evaluador, anioAsig);
     }
 
     if (!evaluador) {
@@ -851,7 +852,8 @@ async function actualizarProveedores() {
     const selectProveedor = document.getElementById('proveedor');
 
     if (evaluador && typeof obtenerAsignacionesPublico === 'function') {
-        asignacionProveedores[evaluador] = await obtenerAsignacionesPublico(evaluador);
+        const anioAsig = Number(configEvaluacion?.anioEncuesta) || anioEvaluacion || new Date().getFullYear();
+        asignacionProveedores[evaluador] = await obtenerAsignacionesPublico(evaluador, anioAsig);
     }
 
     // Limpiar opciones
@@ -1147,7 +1149,7 @@ async function guardarEvaluacion() {
             respuestas: respuestasArray,
             resultadoFinal: parseFloat(document.getElementById('resultadoFinal').textContent.replace('%', '')),
             fechaEvaluacion: fechaEvaluacion, // Fecha del calendario para fecha_evaluacion
-            anio: anioEvaluacion // Año extraído de la fecha del calendario
+            anio: Number(configEvaluacion?.anioEncuesta) || anioEvaluacion // Año de la encuesta / calendario
         };
 
         // Usar window para asegurar que llamamos a la función global de supabase-service.js

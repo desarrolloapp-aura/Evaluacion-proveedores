@@ -418,39 +418,45 @@
         `;
     }
 
-    function fillYearSelect(evaluaciones, preferred) {
+    function fillYearSelect(yearsInput, preferred) {
         const select = document.getElementById('filtroAnioIndicadores');
         if (!select) return preferred;
-        const years = [...new Set((evaluaciones || []).map((e) => e.anio).filter(Boolean))]
+        const current = new Date().getFullYear();
+        const years = [...new Set([...(yearsInput || []), current, Number(preferred)].filter(Boolean))]
             .map(Number)
             .sort((a, b) => b - a);
-        const current = new Date().getFullYear();
-        if (!years.includes(current)) years.unshift(current);
-        const unique = [...new Set(years)];
-        const value = preferred && unique.includes(Number(preferred))
+        const value = preferred && years.includes(Number(preferred))
             ? String(preferred)
-            : String(unique[0] || current);
-        select.innerHTML = unique.map((y) => `<option value="${y}">${y}</option>`).join('');
+            : String(years[0] || current);
+        select.innerHTML = years.map((y) => `<option value="${y}">${y}</option>`).join('');
         select.value = value;
-        return value;
+        return Number(value);
     }
 
     async function cargarYRender(forceAnio) {
         const empty = document.getElementById('indicadoresEmpty');
         const content = document.getElementById('indicadoresContent');
         try {
-            const [asignaciones, evaluaciones, config] = await Promise.all([
-                cargarAsignaciones(),
+            const [evaluaciones, config, aniosMeta] = await Promise.all([
                 cargarEvaluaciones(),
                 typeof cargarConfiguracionEvaluacion === 'function'
                     ? cargarConfiguracionEvaluacion()
-                    : Promise.resolve(null)
+                    : Promise.resolve(null),
+                typeof cargarAniosAsignaciones === 'function'
+                    ? cargarAniosAsignaciones()
+                    : Promise.resolve({ anios: [], anioActual: new Date().getFullYear() })
             ]);
             const preferred = forceAnio
                 || document.getElementById('filtroAnioIndicadores')?.value
                 || config?.anioEncuesta
+                || aniosMeta?.anioActual
                 || new Date().getFullYear();
-            const anio = fillYearSelect(evaluaciones, preferred);
+            const yearsFromEvals = (evaluaciones || []).map((e) => e.anio).filter(Boolean);
+            const anio = fillYearSelect(
+                [...(aniosMeta?.anios || []), ...yearsFromEvals],
+                preferred
+            );
+            const asignaciones = await cargarAsignaciones(anio);
             const data = buildResumen(asignaciones, evaluaciones, anio);
 
             if (!data.total && !evaluaciones.length) {

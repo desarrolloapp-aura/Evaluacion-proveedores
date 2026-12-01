@@ -1678,6 +1678,52 @@ button.btn-text:hover::before {
     min-width: 180px;
 }
 
+.asig-year-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+    padding: 12px 14px;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: var(--white);
+}
+
+.asig-year-main {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 220px;
+}
+
+.asig-year-main label {
+    font-weight: 650;
+    color: var(--text-color);
+}
+
+.asig-year-main select {
+    width: 140px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    background: var(--bg-light);
+    color: var(--text-color);
+    font-weight: 600;
+}
+
+.asig-year-main small {
+    color: var(--secondary-color);
+    max-width: 520px;
+    line-height: 1.35;
+}
+
+html[data-theme="dark"] .asig-year-bar {
+    background: #141c2e;
+    border-color: #2a3854;
+}
+
 .asig-layout {
     display: grid;
     grid-template-columns: 260px 1fr;
