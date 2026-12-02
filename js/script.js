@@ -1141,6 +1141,7 @@ async function guardarEvaluacion() {
         const proveedorVal = document.getElementById('proveedor').value;
         const tipoProveedorVal = document.querySelector('input[name="tipoProveedor"]:checked')?.value || '';
 
+        const anioDesdePortal = Number(window.__anioEvaluacionActiva);
         const evaluacionData = {
             evaluador: evaluadorVal,
             proveedor: proveedorVal,
@@ -1149,7 +1150,10 @@ async function guardarEvaluacion() {
             respuestas: respuestasArray,
             resultadoFinal: parseFloat(document.getElementById('resultadoFinal').textContent.replace('%', '')),
             fechaEvaluacion: fechaEvaluacion, // Fecha del calendario para fecha_evaluacion
-            anio: Number(configEvaluacion?.anioEncuesta) || anioEvaluacion // Año de la encuesta / calendario
+            // Año de la asignación elegida en el portal (no solo el año de encuesta global).
+            anio: (Number.isFinite(anioDesdePortal) && anioDesdePortal >= 2000)
+                ? anioDesdePortal
+                : (Number(configEvaluacion?.anioEncuesta) || anioEvaluacion)
         };
 
         // Usar window para asegurar que llamamos a la función global de supabase-service.js
@@ -1167,6 +1171,7 @@ async function guardarEvaluacion() {
         }
 
         console.log('✅ Evaluación guardada exitosamente');
+        window.__anioEvaluacionActiva = null;
 
         document.getElementById('itemsContainer').innerHTML = '';
         document.getElementById('itemsSection').style.display = 'none';

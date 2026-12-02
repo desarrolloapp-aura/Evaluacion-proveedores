@@ -70,6 +70,26 @@
         select.value = proveedor;
     }
 
+    function anioDeItem(item) {
+        const n = Number(item?.anio);
+        return Number.isFinite(n) && n >= 2000 ? n : null;
+    }
+
+    function agruparPorAnio(items) {
+        const map = new Map();
+        (items || []).forEach((item) => {
+            const anio = anioDeItem(item) || 'sin-año';
+            if (!map.has(anio)) map.set(anio, []);
+            map.get(anio).push(item);
+        });
+        return [...map.entries()].sort((a, b) => {
+            const na = Number(a[0]);
+            const nb = Number(b[0]);
+            if (Number.isFinite(na) && Number.isFinite(nb)) return nb - na;
+            return String(b[0]).localeCompare(String(a[0]));
+        });
+    }
+
     function renderCards(data) {
         const cards = document.getElementById('portalCards');
         const empty = document.getElementById('portalEmpty');
@@ -80,32 +100,55 @@
         cards.innerHTML = '';
         const pendientes = data.pendientes || [];
         const completados = data.completados || [];
+        const anios = data.anios || [];
 
         if (summary) {
+            const rango = anios.length > 1
+                ? ` (años ${anios[anios.length - 1]}–${anios[0]})`
+                : (anios.length === 1 ? ` (${anios[0]})` : '');
             summary.textContent = pendientes.length
-                ? `Te faltan ${pendientes.length} de ${data.total || pendientes.length + completados.length} proveedores asignados.`
-                : 'No tienes proveedores pendientes por evaluar este año.';
+                ? `Te faltan ${pendientes.length} de ${data.total || pendientes.length + completados.length} proveedores asignados${rango}.`
+                : (completados.length
+                    ? 'No tienes proveedores pendientes por evaluar.'
+                    : 'No tienes proveedores asignados todavía.');
         }
 
         show(empty, pendientes.length === 0);
         show(cards, pendientes.length > 0);
 
-        pendientes.forEach(item => {
-            const tipo = item.tipo === 'SERVICIO' ? 'servicio' : 'producto';
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = `portal-card portal-card-${tipo}`;
-            button.setAttribute('aria-label', `Evaluar ${item.proveedor}`);
-            button.innerHTML = `
-                <span class="portal-card-type">${tipo === 'servicio' ? 'Servicio' : 'Producto'}</span>
-                <strong class="portal-card-name">${item.proveedor}</strong>
-                <span class="portal-card-cta">
-                    Evaluar
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
-                </span>
-            `;
-            button.addEventListener('click', () => empezarEvaluacion(item.tipo, item.proveedor));
-            cards.appendChild(button);
+        const gruposPendientes = agruparPorAnio(pendientes);
+        gruposPendientes.forEach(([anio, items]) => {
+            if (gruposPendientes.length > 1 || anios.length > 1) {
+                const heading = document.createElement('h3');
+                heading.className = 'portal-year-heading';
+                heading.textContent = Number.isFinite(Number(anio)) ? `Año ${anio}` : 'Sin año';
+                cards.appendChild(heading);
+            }
+
+            items.forEach((item) => {
+                const tipo = item.tipo === 'SERVICIO' ? 'servicio' : 'producto';
+                const anioItem = anioDeItem(item);
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = `portal-card portal-card-${tipo}`;
+                button.setAttribute(
+                    'aria-label',
+                    anioItem ? `Evaluar ${item.proveedor} (${anioItem})` : `Evaluar ${item.proveedor}`
+                );
+                button.innerHTML = `
+                    <span class="portal-card-meta">
+                        <span class="portal-card-type">${tipo === 'servicio' ? 'Servicio' : 'Producto'}</span>
+                        ${anioItem ? `<span class="portal-card-year">${anioItem}</span>` : ''}
+                    </span>
+                    <strong class="portal-card-name">${item.proveedor}</strong>
+                    <span class="portal-card-cta">
+                        Evaluar
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+                    </span>
+                `;
+                button.addEventListener('click', () => empezarEvaluacion(item.tipo, item.proveedor, anioItem));
+                cards.appendChild(button);
+            });
         });
 
         if (done) {
@@ -114,9 +157,10 @@
                 done.innerHTML = '';
             } else {
                 done.hidden = false;
-                done.innerHTML = `<h3>Completados (${completados.length})</h3>` + completados.map(item =>
-                    `<div class="portal-done-item"><span>${item.proveedor}</span><em>${item.tipo === 'SERVICIO' ? 'Servicio' : 'Producto'}</em></div>`
-                ).join('');
+                done.innerHTML = `<h3>Completados (${completados.length})</h3>` + completados.map((item) => {
+                    const anioItem = anioDeItem(item);
+                    return `<div class="portal-done-item"><span>${item.proveedor}${anioItem ? ` · ${anioItem}` : ''}</span><em>${item.tipo === 'SERVICIO' ? 'Servicio' : 'Producto'}</em></div>`;
+                }).join('');
             }
         }
     }
@@ -147,10 +191,8 @@
         else setSessionBarVisible(true);
 
         try {
-            const anio = (typeof configEvaluacion !== 'undefined' && configEvaluacion?.anioEncuesta)
-                ? Number(configEvaluacion.anioEncuesta)
-                : new Date().getFullYear();
-            const data = await cargarPendientesEvaluador(anio);
+            // Todas las asignaciones del evaluador (todos los años que el admin le haya cargado).
+            const data = await cargarPendientesEvaluador('todos');
             renderCards(data);
             return {
                 ...data,
@@ -171,12 +213,17 @@
         }
     }
 
-    async function empezarEvaluacion(tipo, proveedor) {
+    async function empezarEvaluacion(tipo, proveedor, anio) {
         const sesion = getSesion();
         if (!sesion) {
             setError('Debes iniciar sesión para evaluar.');
             return;
         }
+        const anioEval = Number(anio);
+        window.__anioEvaluacionActiva = (Number.isFinite(anioEval) && anioEval >= 2000)
+            ? anioEval
+            : (Number(configEvaluacion?.anioEncuesta) || new Date().getFullYear());
+
         ensureEvaluadorOption(sesion.nombre);
         setTipoYProveedor(tipo, proveedor);
 
@@ -187,6 +234,7 @@
                     <div><span>Evaluador</span><strong>${sesion.nombre}</strong></div>
                     <div><span>Proveedor</span><strong>${proveedor}</strong></div>
                     <div><span>Tipo</span><strong>${tipo === 'SERVICIO' ? 'Servicio' : 'Producto'}</strong></div>
+                    <div><span>Año</span><strong>${window.__anioEvaluacionActiva}</strong></div>
                 </div>
             `;
         }

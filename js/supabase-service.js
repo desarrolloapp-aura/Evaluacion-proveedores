@@ -150,8 +150,12 @@ async function iniciarSesionGoogle(credential) {
 }
 
 async function cargarPendientesEvaluador(anio) {
-    const query = anio ? ('?anio=' + encodeURIComponent(anio)) : '';
-    return api('/api/evaluador/pendientes' + query);
+    // Sin año: todas las asignaciones del evaluador (todos los años).
+    // Con año numérico: solo ese año.
+    if (anio === undefined || anio === null || anio === '' || anio === 'todos') {
+        return api('/api/evaluador/pendientes?todos=1');
+    }
+    return api('/api/evaluador/pendientes?anio=' + encodeURIComponent(anio));
 }
 
 async function cargarProveedores() {

@@ -297,28 +297,56 @@ app.post('/api/auth/google', async (req, res) => {
 });
 
 app.get('/api/evaluador/pendientes', requireEvaluador, async (req, res) => {
-  const anio = await resolveAnio(req.query.anio, await anioEncuestaActual());
-  const { rows } = await pool.query(
-    `SELECT p.nombre AS proveedor, a.tipo,
-            EXISTS (
-              SELECT 1 FROM evaluaciones ev
-              WHERE ev.evaluador_id = e.id
-                AND ev.proveedor_id = p.id
-                AND ev.tipo_proveedor = a.tipo
-                AND ev."año" = $2
-            ) AS evaluado
-     FROM asignaciones a
-     JOIN evaluadores e ON e.id = a.evaluador_id
-     JOIN proveedores p ON p.id = a.proveedor_id AND p.activo = true
-     WHERE e.id = $1 AND a."año" = $2
-     ORDER BY a.tipo, p.nombre`,
-    [req.evaluador.id, anio]
-  );
+  // Sin ?anio= (o todos=1): todas las asignaciones del evaluador en todos los años.
+  // Con ?anio=YYYY: solo ese año (compatibilidad indicadores/admin).
+  const filtrarAnio = Object.prototype.hasOwnProperty.call(req.query, 'anio')
+    && String(req.query.anio || '').trim() !== ''
+    && String(req.query.todos || '') !== '1';
+  const anio = filtrarAnio
+    ? await resolveAnio(req.query.anio, await anioEncuestaActual())
+    : null;
+
+  const { rows } = anio
+    ? await pool.query(
+        `SELECT p.nombre AS proveedor, a.tipo, a."año" AS anio,
+                EXISTS (
+                  SELECT 1 FROM evaluaciones ev
+                  WHERE ev.evaluador_id = e.id
+                    AND ev.proveedor_id = p.id
+                    AND ev.tipo_proveedor = a.tipo
+                    AND ev."año" = a."año"
+                ) AS evaluado
+         FROM asignaciones a
+         JOIN evaluadores e ON e.id = a.evaluador_id
+         JOIN proveedores p ON p.id = a.proveedor_id AND p.activo = true
+         WHERE e.id = $1 AND a."año" = $2
+         ORDER BY a."año" DESC, a.tipo, p.nombre`,
+        [req.evaluador.id, anio]
+      )
+    : await pool.query(
+        `SELECT p.nombre AS proveedor, a.tipo, a."año" AS anio,
+                EXISTS (
+                  SELECT 1 FROM evaluaciones ev
+                  WHERE ev.evaluador_id = e.id
+                    AND ev.proveedor_id = p.id
+                    AND ev.tipo_proveedor = a.tipo
+                    AND ev."año" = a."año"
+                ) AS evaluado
+         FROM asignaciones a
+         JOIN evaluadores e ON e.id = a.evaluador_id
+         JOIN proveedores p ON p.id = a.proveedor_id AND p.activo = true
+         WHERE e.id = $1
+         ORDER BY a."año" DESC, a.tipo, p.nombre`,
+        [req.evaluador.id]
+      );
+
   const pendientes = rows.filter((row) => !row.evaluado);
   const completados = rows.filter((row) => row.evaluado);
+  const anios = [...new Set(rows.map((r) => Number(r.anio)).filter(Boolean))].sort((a, b) => b - a);
   res.json({
     evaluador: { nombre: req.evaluador.nombre, email: normalizeEmail(req.evaluador.email) },
     anio,
+    anios,
     pendientes,
     completados,
     total: rows.length
